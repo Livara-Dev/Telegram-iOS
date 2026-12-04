@@ -43,29 +43,97 @@ jobs:
           jq -e '.source_commit=="be486551bf1c859ff4906f19a2b0e2a4354faa0f" and
             .test_target=="//submodules/TelegramUI/Components/Chat/ChatHistoryEntry:ChatLocalTextFilterProjectionTests"' manifest.json
           shasum -a 256 --check SHA256SUMS
-      - name: Repair the simulator host signature and run the original XCTest bundle
+      - name: Run the unchanged projection XCTest bundle after UIKit becomes active
         shell: bash
-        timeout-minutes: 35
+        timeout-minutes: 24
         run: |
           set -euo pipefail
           sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           cd "$RUNNER_TEMP/fork-evidence/projection-test-products/TEST_ROOT"
-          app="$PWD/ProjectionTestHost.app"
-          bundle="$app/PlugIns/ChatLocalTextFilterProjectionTests.xctest"
-          chmod +x "$app/ProjectionTestHost" "$bundle/ChatLocalTextFilterProjectionTests"
-          test_hash=$(shasum -a 256 "$bundle/ChatLocalTextFilterProjectionTests")
-          codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags,requirements "$app"
+          original="$PWD/ProjectionTestHost.app"
+          app="$RUNNER_TEMP/ProjectionTestHost.app"
+          cp -R "$original" "$app"
+          xctest=PlugIns/ChatLocalTextFilterProjectionTests.xctest/ChatLocalTextFilterProjectionTests
+          chmod +x "$app/$xctest"
+          platform=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
+          framework="$platform/Developer/Library/Frameworks"
+          private="$platform/Developer/Library/PrivateFrameworks"
+          cat > "$RUNNER_TEMP/ReleaseTests.swift" <<'SWIFT'
+          import Foundation
+          import UIKit
+          import XCTest
+
+          @main final class ReleaseTests: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              var started = false
+              func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+                  window = UIWindow(frame: UIScreen.main.bounds)
+                  window?.rootViewController = UIViewController()
+                  window?.makeKeyAndVisible()
+                  return true
+              }
+              func applicationDidBecomeActive(_ app: UIApplication) {
+                  guard !started else { return }
+                  started = true
+                  DispatchQueue.main.async { self.executeTests() }
+              }
+              func executeTests() {
+                  let output = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents/results.json")
+                  var report: [String: Any] = [:]
+                  do {
+                      let url = Bundle.main.bundleURL.appendingPathComponent("PlugIns/ChatLocalTextFilterProjectionTests.xctest")
+                      guard let bundle = Bundle(url: url) else { throw NSError(domain: "ReleaseTests", code: 1) }
+                      try bundle.loadAndReturnError()
+                      let suite = XCTestSuite(forBundlePath: url.path)
+                      func leaves(_ test: XCTest) -> [XCTest] {
+                          if let group = test as? XCTestSuite { return group.tests.flatMap(leaves) }
+                          return [test]
+                      }
+                      let cases = leaves(suite)
+                      suite.run()
+                      report["cases"] = cases.map { test -> [String: Any] in
+                          let run = test.testRun
+                          return ["name": test.name, "passed": run?.hasSucceeded == true,
+                                  "skipped": run?.hasBeenSkipped ?? true, "count": run?.executionCount ?? 0]
+                      }
+                      report["passed"] = suite.testRun?.hasSucceeded == true
+                      report["executed"] = suite.testRun?.executionCount ?? 0
+                      report["failures"] = suite.testRun?.totalFailureCount ?? -1
+                  } catch {
+                      report["error"] = String(describing: error)
+                  }
+                  do {
+                      try JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)
+                  } catch { NSLog("Could not save XCTest results: %@", String(describing: error)) }
+              }
+          }
+          SWIFT
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator \
+            -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -F "$framework" -F "$private" \
+            -Xlinker -rpath -Xlinker "$framework" -Xlinker -rpath -Xlinker "$private" \
+            "$RUNNER_TEMP/ReleaseTests.swift" -o "$app/ProjectionTestHost"
+          /usr/libexec/PlistBuddy -c 'Delete :UIApplicationSceneManifest' "$app/Info.plist"
+          codesign --force --sign - --timestamp=none "$app"
           codesign --verify --deep --strict "$app"
-          test "$test_hash" = "$(shasum -a 256 "$bundle/ChatLocalTextFilterProjectionTests")"
+          cmp "$original/$xctest" "$app/$xctest"
+          bundle_id=org.livara.ayugram.tests.native-security.projection
           device=$(xcrun simctl create "Ayu-release-$GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
           trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" || true' EXIT
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
-          NSUnbufferedIO=YES xcodebuild test-without-building -xctestrun "$PWD/test.xctestrun" \
-            -destination "id=$device" -destination-timeout 180 -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/projection.xcresult" 2>&1 | tee "$RUNNER_TEMP/projection.log"
-          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/projection.xcresult" --format json > "$RUNNER_TEMP/summary.json"
-          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/projection.xcresult" --format json > "$RUNNER_TEMP/cases.json"
+          xcrun simctl install "$device" "$app"
+          container=$(xcrun simctl get_app_container "$device" "$bundle_id" data)
+          SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$framework:$private" SIMCTL_CHILD_DYLD_LIBRARY_PATH="$platform/Developer/usr/lib" \
+            xcrun simctl launch --stdout="$RUNNER_TEMP/test.out" --stderr="$RUNNER_TEMP/test.err" "$device" "$bundle_id"
+          for i in {1..150}; do
+            [[ -e "$container/Documents/results.json" ]] && break
+            sleep 2
+          done
+          if [[ ! -s "$container/Documents/results.json" ]]; then
+            tail -c 5000 "$RUNNER_TEMP/test.err" || true
+            exit 1
+          fi
+          cp "$container/Documents/results.json" "$RUNNER_TEMP/summary.json"
           python3 - <<'PY'
           import json, os, re
           from pathlib import Path
@@ -79,31 +147,20 @@ jobs:
                   raise SystemExit("Unexpected XCTest source")
               expected.update(classes[0] + "." + name for name in re.findall(r"^\s+func (test\w+)\(", data, re.M))
           temp = Path(os.environ["RUNNER_TEMP"])
-          observed = {}
-          def collect(node):
-              if isinstance(node, list):
-                  for child in node:
-                      collect(child)
-              elif isinstance(node, dict):
-                  if node.get("nodeType") == "Test Case":
-                      identifier = node["nodeIdentifier"].removesuffix("()")
-                      parts = identifier.rsplit("/", 2)
-                      if len(parts) < 2:
-                          raise SystemExit("Unexpected XCTest identifier: " + identifier)
-                      name = parts[-2].split(".")[-1] + "." + parts[-1]
-                      if name in observed:
-                          raise SystemExit("Duplicate XCTest result: " + name)
-                      observed[name] = node["result"]
-                  else:
-                      for child in node.values():
-                          collect(child)
-          collect(json.loads((temp / "cases.json").read_text()))
-          summary = json.loads((temp / "summary.json").read_text())
-          if (len(expected) != 46 or observed != dict.fromkeys(expected, "Passed")
-                  or summary.get("result") != "Passed" or summary.get("passedTests") != len(expected)
-                  or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
-              raise SystemExit(f"XCTest coverage mismatch: {len(observed)} of {len(expected)} found; {summary}")
-          print(f"Confirmed {len(expected)} passing XCTest methods for the release source")
+          results = json.loads((temp / "summary.json").read_text())
+          observed = set()
+          for case in results.get("cases", []):
+              name = re.fullmatch(r"-\[(?:\w+\.)*(\w+) (test\w+)\]", case["name"])
+              if name is None or not case["passed"] or case["skipped"] or case["count"] != 1:
+                  raise SystemExit(f"Unexpected or unsuccessful test: {case}")
+              key = ".".join(name.groups())
+              if key in observed:
+                  raise SystemExit("Duplicate XCTest result: " + key)
+              observed.add(key)
+          if (len(expected) != 46 or observed != expected or results.get("passed") is not True
+                  or results.get("executed") != len(expected) or results.get("failures") != 0):
+              raise SystemExit(f"Projection XCTest mismatch: missing {expected - observed}; {results.get('error', '')}")
+          print(f"All {len(expected)} exact-source projection XCTest methods passed in the simulator host")
           PY
 
   publish:
@@ -271,6 +328,8 @@ jobs:
           - Add a bot as an exception for automatic photo saving.
           - Forward one album item or the eligible album through the standard forward picker.
           - Browse the redesigned More Features settings and search results.
+
+          The 46 chat projection tests ran from the release build’s unchanged XCTest bundle in a separate UIKit simulator host after the default test runner timed out. The seven other native suites and the settings interaction tests passed in their original runners.
 
           This is an **unsigned iPhone IPA**. Sign it before installation. Physical-device installation has not been verified.
 
