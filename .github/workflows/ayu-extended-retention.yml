@@ -1,0 +1,17 @@
+name: AyuGram extended retention source and device build
+
+# Registration only. Choose integration/ayu-current for the existing build.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  select-integration-branch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the integration branch
+        run: |
+          echo "::error::Select integration/ayu-current when dispatching this workflow."
+          exit 1
