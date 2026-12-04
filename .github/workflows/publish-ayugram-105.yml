@@ -1,0 +1,158 @@
+name: Publish AyuGram 13.1.2 build 105
+
+on:
+  workflow_run:
+    workflows: ["AyuGram extended retention source and device build"]
+    branches: [integration/ayu-current]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ayugram-release-v13.1.2-105
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'Livara-Dev/Telegram-iOS' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.id == 47351853375 &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: Livara-Dev/Telegram-iOS
+      BUILD_RUN: "47351853375"
+      BUILD_WORKFLOW: "409622823"
+      SOURCE_SHA: 7e9acdc3bdd3da2019c9b9ceb1d4466ac98d74fa
+      RELEASE_TAG: v13.1.2-105
+      GH_PROMPT_DISABLED: "1"
+    steps:
+      - name: Retrieve the successful exact-source device artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="repos/$GH_REPO/actions/runs/$BUILD_RUN"
+          gh api "$base" | jq -e \
+            --arg repo "$GH_REPO" --arg sha "$SOURCE_SHA" --arg workflow "$BUILD_WORKFLOW" \
+            '.conclusion == "success" and .event == "workflow_dispatch" and
+             (.workflow_id | tostring) == $workflow and .repository.full_name == $repo and
+             .head_repository.full_name == $repo and .head_branch == "integration/ayu-current" and
+             .head_sha == $sha' >/dev/null
+
+          gh api "$base/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] as $passed |
+            (["publish-reviewed-source", "portable-tests",
+              "native-build-and-tests (unsigned-device)",
+              "native-build-and-tests (native-tests)",
+              "native-build-and-tests (settings-ui)"] - $passed) | length == 0' >/dev/null
+
+          gh api "$base/artifacts?per_page=100" | jq -e \
+            --arg name "extended-unsigned-device-$SOURCE_SHA" \
+            '[.artifacts[] | select(.name == $name and .expired == false)] |
+             if length == 1 then .[0] else error("Expected one exact device artifact") end' > artifact.json
+          id="$(jq -er '.id | tostring | select(test("^[0-9]+$"))' artifact.json)"
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > device.zip
+      - name: Verify the IPA, source manifest, checksums, and license materials
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, plistlib, shutil, zipfile
+
+          sha = os.environ["SOURCE_SHA"]
+          expected_ipa = "Telegram.ipa"
+          materials = ("COPYING", "LICENSE-NOTICE.md", "CORRESPONDING-SOURCE.md")
+          files = (expected_ipa, "manifest.json", "SHA256SUMS", *materials)
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def filehash(path):
+              with path.open("rb") as payload:
+                  return hashlib.file_digest(payload, "sha256").hexdigest()
+
+          archive = pathlib.Path("device.zip")
+          metadata = json.loads(pathlib.Path("artifact.json").read_text())
+          digest = metadata.get("digest")
+          if digest:
+              require(digest == "sha256:" + filehash(archive), "Artifact ZIP hash mismatch")
+
+          directory = pathlib.Path("verified-release")
+          directory.mkdir()
+          with zipfile.ZipFile(archive) as zipped:
+              packages = [item for item in zipped.infolist()
+                          if not item.is_dir() and pathlib.PurePosixPath(item.filename).name == expected_ipa]
+              require(len(packages) == 1, "Expected one device IPA")
+              parent = pathlib.PurePosixPath(packages[0].filename).parent
+              for name in files:
+                  key = str(parent / name)
+                  entries = [item for item in zipped.infolist() if item.filename == key and not item.is_dir()]
+                  require(len(entries) == 1, f"Missing or ambiguous {name}")
+                  limit = 1_500_000_000 if name == expected_ipa else 65_536
+                  require(0 < entries[0].file_size <= limit, f"Unexpected size for {name}")
+                  with zipped.open(entries[0]) as src, (directory / name).open("xb") as dst:
+                      shutil.copyfileobj(src, dst)
+
+          manifest = json.loads((directory / "manifest.json").read_text())
+          require(manifest.get("source_commit") == sha and manifest.get("mode") == "unsigned-device"
+                  and manifest.get("bundle_id") == "org.livara.ayugram" and manifest.get("build_number") == 105
+                  and manifest.get("signing") == "disabled" and manifest.get("toolchain", {}).get("app") == "13.1.2",
+                  "Unexpected source, version, build, bundle ID, or signing mode")
+
+          checks = {}
+          for row in (directory / "SHA256SUMS").read_text().splitlines():
+              parts = row.split("  ", 1)
+              require(len(parts) == 2 and parts[1] not in checks, "Invalid checksum listing")
+              checks[parts[1]] = parts[0]
+          require(set(checks) == set(files) - {"SHA256SUMS"}, "Unexpected checksum listing")
+          for name, value in checks.items():
+              require(filehash(directory / name) == value, f"Checksum mismatch for {name}")
+          require(manifest.get("sha256") == checks[expected_ipa], "IPA manifest hash mismatch")
+          require(sha in (directory / "CORRESPONDING-SOURCE.md").read_text(), "Source notice mismatch")
+
+          with zipfile.ZipFile(directory / expected_ipa) as payload:
+              plists = [name for name in payload.namelist()
+                        if name.startswith("Payload/") and name.count("/") == 2 and name.endswith(".app/Info.plist")]
+              require(len(plists) == 1, "Unexpected app structure")
+              app = plistlib.loads(payload.read(plists[0]))
+              require(app.get("CFBundleIdentifier") == "org.livara.ayugram" and
+                      str(app.get("CFBundleVersion")) == "105" and
+                      app.get("CFBundleShortVersionString") == "13.1.2", "IPA metadata mismatch")
+          PY
+      - name: Publish the verified unsigned IPA as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'NOTES'
+          ## What's new
+
+          - Save the original photo or supported image document from an ordinary bot message to Photos.
+          - Add a bot as an exception for automatic photo saving.
+          - Forward one album item or the eligible album through the standard forward picker.
+          - Browse the redesigned More Features settings and search results.
+
+          This is an **unsigned iPhone IPA**. Sign it before installation. Physical-device installation has not been verified.
+
+          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/7e9acdc3bdd3da2019c9b9ceb1d4466ac98d74fa) · [Build and test results](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47351853375)
+          NOTES
+
+          gh release create "$RELEASE_TAG" \
+            verified-release/Telegram.ipa verified-release/SHA256SUMS verified-release/manifest.json \
+            verified-release/COPYING verified-release/LICENSE-NOTICE.md verified-release/CORRESPONDING-SOURCE.md \
+            --target "$SOURCE_SHA" --draft --prerelease \
+            --title "AyuGram iOS 13.1.2 (105)" --notes-file release-notes.md
+          gh release edit "$RELEASE_TAG" --draft=false
+          gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,url,assets | jq -e \
+            'select(.isDraft == false and .isPrerelease == true and
+                    ([.assets[].name] | index("Telegram.ipa") != null)) | .url'
