@@ -10,7 +10,7 @@ permissions: {}
 
 concurrency:
   group: ayugram-release-v13.1.2-105
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   projection:
@@ -65,10 +65,10 @@ jobs:
             -destination "id=$device" -destination-timeout 180 -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/projection.xcresult" 2>&1 | tee "$RUNNER_TEMP/projection.log"
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/projection.xcresult" --format json > "$RUNNER_TEMP/summary.json"
-          PYTHONPATH="$GITHUB_WORKSPACE/tools/fork_baseline" python3 - <<'PY'
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/projection.xcresult" --format json > "$RUNNER_TEMP/cases.json"
+          python3 - <<'PY'
           import json, os, re
           from pathlib import Path
-          import projection_replay
           root = Path(os.environ["GITHUB_WORKSPACE"])
           directory = root / "submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Tests"
           expected = set()
@@ -79,12 +79,30 @@ jobs:
                   raise SystemExit("Unexpected XCTest source")
               expected.update(classes[0] + "." + name for name in re.findall(r"^\s+func (test\w+)\(", data, re.M))
           temp = Path(os.environ["RUNNER_TEMP"])
-          results = projection_replay.cases((temp / "projection.log").read_bytes())
+          observed = {}
+          def collect(node):
+              if isinstance(node, list):
+                  for child in node:
+                      collect(child)
+              elif isinstance(node, dict):
+                  if node.get("nodeType") == "Test Case":
+                      identifier = node["nodeIdentifier"].removesuffix("()")
+                      parts = identifier.rsplit("/", 2)
+                      if len(parts) < 2:
+                          raise SystemExit("Unexpected XCTest identifier: " + identifier)
+                      name = parts[-2].split(".")[-1] + "." + parts[-1]
+                      if name in observed:
+                          raise SystemExit("Duplicate XCTest result: " + name)
+                      observed[name] = node["result"]
+                  else:
+                      for child in node.values():
+                          collect(child)
+          collect(json.loads((temp / "cases.json").read_text()))
           summary = json.loads((temp / "summary.json").read_text())
-          if (expected != projection_replay.EXPECTED or not results["all_expected_passed"]
+          if (len(expected) != 46 or observed != dict.fromkeys(expected, "Passed")
                   or summary.get("result") != "Passed" or summary.get("passedTests") != len(expected)
                   or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
-              raise SystemExit(f"XCTest coverage mismatch: {results['passed']} of {len(expected)} confirmed; {summary}")
+              raise SystemExit(f"XCTest coverage mismatch: {len(observed)} of {len(expected)} found; {summary}")
           print(f"Confirmed {len(expected)} passing XCTest methods for the release source")
           PY
 
