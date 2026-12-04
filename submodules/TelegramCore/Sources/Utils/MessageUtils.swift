@@ -1,3 +1,4 @@
+// Modified for AyuGram iOS on 2026-12-04.
 import Foundation
 import Postbox
 internal import TelegramApi
@@ -5,6 +6,25 @@ internal import TelegramApi
 public extension MessageFlags {
     var isSending: Bool {
         return (self.contains(.Unsent) || self.contains(.Sending)) && !self.contains(.Failed)
+    }
+}
+
+/// Returns an original image attachment that this ordinary cloud message can export.
+public func messagePhotoForSaving(_ message: Message) -> AnyMediaReference? {
+    guard message.id.namespace == Namespaces.Message.Cloud, message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+          !message.isCopyProtected(), !message.isSelfExpiring, message.restrictedContentAttribute == nil,
+          message.media.count == 1, let media = message.media.first else { return nil }
+
+    let source = MessageReference(message)
+    if let image = media as? TelegramMediaImage, largestImageRepresentation(image.representations) != nil {
+        return .message(message: source, media: image)
+    }
+    guard let file = media as? TelegramMediaFile, !file.isSticker, !file.isCustomEmoji, !file.isVideo else { return nil }
+    switch file.mimeType.lowercased() {
+    case "image/jpeg", "image/png", "image/heic", "image/heif", "image/gif", "image/tiff", "image/webp", "image/avif":
+        return .message(message: source, media: file)
+    default:
+        return nil
     }
 }
 

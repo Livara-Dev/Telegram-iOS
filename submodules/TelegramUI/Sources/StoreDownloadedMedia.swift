@@ -1,4 +1,7 @@
+// Modified for AyuGram iOS on 2026-12-04.
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import SwiftSignalKit
 import TelegramCore
 import Postbox
@@ -58,163 +61,116 @@ private final class DownloadedMediaStoreContext {
     }
     
     func start(postbox: Postbox, collection: Signal<PHAssetCollection, NoError>, peerId: EnginePeer.Id, timestamp: Int32, media: AnyMediaReference, completed: @escaping () -> Void) {
-        var resource: TelegramMediaResource?
-        if let image = media.media as? TelegramMediaImage {
-            resource = largestImageRepresentation(image.representations)?.resource
+        guard case let .message(reference, _) = media, let id = reference.id, id.peerId == peerId,
+              let mediaId = media.media.id else { completed(); return }
+
+        let resource: TelegramMediaResource
+        let assetType: PHAssetResourceType
+        if let image = media.media as? TelegramMediaImage, let largest = largestImageRepresentation(image.representations) {
+            resource = largest.resource
+            assetType = .photo
         } else if let file = media.media as? TelegramMediaFile {
             resource = file.resource
-        }
-        if let resource = resource {
-            self.disposable = (postbox.transaction { transaction -> (MediaAutoSaveSettings, EnginePeer?, CachedPeerData?) in
-                let peer = transaction.getPeer(peerId).flatMap(EnginePeer.init)
-                let cachedData = transaction.getPeerCachedData(peerId: peerId)
-                guard let entry = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.mediaAutoSaveSettings)?.get(MediaAutoSaveSettings.self) else {
-                    return (.default, peer, cachedData)
-                }
-                return (entry, peer, cachedData)
-            }
-            |> map { storeSettings, peer, cachedData -> Bool in
-                guard let peer = peer else {
-                    return false
-                }
-                
-                let configuration: MediaAutoSaveConfiguration
-                if let exception = storeSettings.exceptions.first(where: { $0.id == peerId }) {
-                    configuration = exception.configuration
-                } else {
-                    let peerTypeValue: MediaAutoSaveSettings.PeerType
-                    switch peer {
-                    case .user:
-                        if let cachedUserData = cachedData as? CachedUserData, cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled) {
-                            return false
-                        }
-                        peerTypeValue = .users
-                    case .secretChat, .community:
-                        return false
-                    case .legacyGroup:
-                        peerTypeValue = .groups
-                    case let .channel(channel):
-                        if channel.flags.contains(.copyProtectionEnabled) {
-                            return false
-                        }
-                        
-                        if case .broadcast = channel.info {
-                            peerTypeValue = .channels
-                        } else {
-                            peerTypeValue = .groups
-                        }
-                    }
-                    configuration = storeSettings.configurations[peerTypeValue] ?? .default
-                }
-                
-                if let _ = media.media as? TelegramMediaImage {
-                    if configuration.photo {
-                        return true
-                    } else {
-                        return false
-                    }
-                } else if let file = media.media as? TelegramMediaFile {
-                    if configuration.video, let fileSize = file.size, fileSize <= configuration.maximumVideoSize {
-                        return true
-                    } else {
-                        return false
-                    }
-                } else {
-                    return false
-                }
-            }
-            |> take(1)
-            |> mapToSignal { store -> Signal<(PHAssetCollection, MediaResourceData), NoError> in
-                if !store {
-                    return .complete()
-                } else {
-                    return combineLatest(collection |> take(1), postbox.mediaBox.resourceData(resource))
-                }
-            }
-            |> deliverOn(queue)).startStrict(next: { collection, data in
-                if !data.complete {
-                    return
-                }
-                
-                var filename: String?
-                if let image = media.media as? TelegramMediaImage {
-                    filename = "telegram-photo-\(image.imageId.namespace)-\(image.imageId.id).jpg"
-                } else if let file = media.media as? TelegramMediaFile {
-                    filename = "telegram-video-\(file.fileId.namespace)-\(file.fileId.id).mov"
-                }
-                let creationDate = Date(timeIntervalSince1970: TimeInterval(timestamp))
-                
-                let storeAsset: () -> Void = {
-                    if let _ = media.media as? TelegramMediaImage {
-                        PHPhotoLibrary.shared().performChanges({
-                            if let fileData = try? Data(contentsOf: URL(fileURLWithPath: data.path)) {
-                                let creationRequest = PHAssetCreationRequest.forAsset()
-                                let options = PHAssetResourceCreationOptions()
-                                if let filename = filename {
-                                    options.originalFilename = filename
-                                }
-                                creationRequest.addResource(with: .photo, data: fileData, options: options)
-                                creationRequest.creationDate = creationDate
-                                let request = PHAssetCollectionChangeRequest(for: collection)
-                                if let placeholderForCreatedAsset = creationRequest.placeholderForCreatedAsset {
-                                    request?.addAssets([placeholderForCreatedAsset] as NSArray)
-                                }
-                            }
-                        })
-                    } else if let file = media.media as? TelegramMediaFile, file.isVideo {
-                        let tempFile = TempBox.shared.tempFile(fileName: filename ?? "file.mov")
-                        
-                        PHPhotoLibrary.shared().performChanges({
-                            if let _ = try? FileManager.default.copyItem(atPath: data.path, toPath: tempFile.path) {
-                                let creationRequest = PHAssetCreationRequest.forAsset()
-                                let options = PHAssetResourceCreationOptions()
-                                if let filename = filename {
-                                    options.originalFilename = filename
-                                }
-                                creationRequest.addResource(with: .video, fileURL: URL(fileURLWithPath: tempFile.path), options: options)
-                                creationRequest.creationDate = creationDate
-                                let request = PHAssetCollectionChangeRequest(for: collection)
-                                if let placeholderForCreatedAsset = creationRequest.placeholderForCreatedAsset {
-                                    request?.addAssets([placeholderForCreatedAsset] as NSArray)
-                                }
-                            }
-                        }, completionHandler: { _, error in
-                            if let error = error {
-                                print("\(error)")
-                            }
-                            TempBox.shared.dispose(tempFile)
-                        })
-                    }
-                }
-                
-                let options = PHFetchOptions()
-                if #available(iOSApplicationExtension 9.0, iOS 9.0, *) {
-                    options.fetchLimit = 11
-                }
-                
-                options.predicate = NSPredicate(format: "creationDate == %@", creationDate as CVarArg)
-                var alreadyStored = false
-                let assets = PHAsset.fetchAssets(in: collection, options: options)
-                assets.enumerateObjects({ asset, _, done in
-                    if #available(iOSApplicationExtension 9.0, iOS 9.0, *) {
-                        if let assetResource = PHAssetResource.assetResources(for: asset).first {
-                            if assetResource.originalFilename == filename {
-                                alreadyStored = true
-                                done.pointee = true
-                            }
-                        }
-                    }
-                })
-                
-                if !alreadyStored {
-                    storeAsset()
-                }
-                
-                completed()
-            })
+            assetType = file.isVideo ? .video : .photo
         } else {
             completed()
+            return
         }
+
+        // An exception changes the Photos preference for this chat. The message
+        // and peer permissions apply to exceptions just as they do to defaults.
+        let permitted = postbox.transaction { transaction -> Bool in
+            guard id.namespace == Namespaces.Message.Cloud, let message = transaction.getMessage(id),
+                  message.flags.contains(.Incoming), !message.isSelfExpiring, !message.isCopyProtected(),
+                  message.restrictedContentAttribute == nil, message.media.contains(where: { $0.id == mediaId }),
+                  let peer = transaction.getPeer(peerId).map(EnginePeer.init) else { return false }
+            let peerType: MediaAutoSaveSettings.PeerType
+            switch peer {
+            case .user:
+                if let cached = transaction.getPeerCachedData(peerId: peerId) as? CachedUserData,
+                   cached.flags.contains(.copyProtectionEnabled) || cached.flags.contains(.myCopyProtectionEnabled) { return false }
+                peerType = .users
+            case .legacyGroup:
+                peerType = .groups
+            case let .channel(channel):
+                if case .broadcast = channel.info { peerType = .channels } else { peerType = .groups }
+            case .secretChat, .community:
+                return false
+            }
+            let settings = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.mediaAutoSaveSettings)?.get(MediaAutoSaveSettings.self) ?? .default
+            let configuration = settings.exceptions.first(where: { $0.id == peerId })?.configuration ?? settings.configurations[peerType] ?? .default
+            if assetType == .photo {
+                return configuration.photo && messagePhotoForSaving(message)?.media.id == mediaId
+            }
+            guard let file = media.media as? TelegramMediaFile, let size = file.size else { return false }
+            return configuration.video && size <= configuration.maximumVideoSize
+        }
+        let queue = self.queue
+        self.disposable = (permitted
+        |> mapToSignal { allowed -> Signal<(PHAssetCollection, MediaResourceData), NoError> in
+            guard allowed else { return .complete() }
+            return combineLatest(collection |> take(1), postbox.mediaBox.resourceData(resource) |> filter { $0.complete } |> take(1))
+        }
+        |> mapToSignal { collection, data -> Signal<Never, NoError> in
+            // A download can outlive an edit, a deletion or a settings change.
+            return permitted |> filter { $0 } |> deliverOn(queue)
+            |> mapToSignal { _ in
+                let url = URL(fileURLWithPath: data.path)
+                let options = PHAssetResourceCreationOptions()
+                let filename: String
+                if assetType == .photo {
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0,
+                          let identifier = CGImageSourceGetType(source) else { return .complete() }
+                    options.uniformTypeIdentifier = identifier as String
+                    if media.media is TelegramMediaImage {
+                        filename = "telegram-photo-\(mediaId.namespace)-\(mediaId.id).jpg"
+                    } else {
+                        let ext = UTType(identifier as String)?.preferredFilenameExtension ?? "img"
+                        filename = "telegram-image-file-\(mediaId.namespace)-\(mediaId.id).\(ext)"
+                    }
+                } else {
+                    filename = "telegram-video-\(mediaId.namespace)-\(mediaId.id).mov"
+                }
+                options.originalFilename = filename
+                let creationDate = Date(timeIntervalSince1970: TimeInterval(timestamp))
+                let fetch = PHFetchOptions()
+                fetch.predicate = NSPredicate(format: "creationDate == %@", creationDate as CVarArg)
+                var exists = false
+                PHAsset.fetchAssets(in: collection, options: fetch).enumerateObjects { asset, _, stop in
+                    if PHAssetResource.assetResources(for: asset).contains(where: { $0.originalFilename == filename }) {
+                        exists = true
+                        stop.pointee = true
+                    }
+                }
+                guard !exists else { return .complete() }
+
+                return Signal { subscriber in
+                    let temp = assetType == .video ? TempBox.shared.tempFile(fileName: filename) : nil
+                    if let temp {
+                        do { try FileManager.default.copyItem(atPath: data.path, toPath: temp.path) }
+                        catch {
+                            TempBox.shared.dispose(temp)
+                            subscriber.putCompletion()
+                            return EmptyDisposable
+                        }
+                    }
+                    let assetURL = temp.map { URL(fileURLWithPath: $0.path) } ?? url
+                    PHPhotoLibrary.shared().performChanges({
+                        let asset = PHAssetCreationRequest.forAsset()
+                        asset.addResource(with: assetType, fileURL: assetURL, options: options)
+                        asset.creationDate = creationDate
+                        if let placeholder = asset.placeholderForCreatedAsset {
+                            PHAssetCollectionChangeRequest(for: collection)?.addAssets([placeholder] as NSArray)
+                        }
+                    }, completionHandler: { _, _ in
+                        if let temp { TempBox.shared.dispose(temp) }
+                        subscriber.putCompletion()
+                    })
+                    return EmptyDisposable
+                }
+            }
+        }
+        |> deliverOn(queue)).startStrict(completed: completed)
     }
 }
 
@@ -304,7 +260,7 @@ final class DownloadedMediaStoreManagerImpl: DownloadedMediaStoreManager {
             for item in items {
                 for media in item.message.effectiveMedia {
                     if let id = media.id, id == item.mediaId {
-                        self.store(.standalone(media: media), timestamp: item.message.timestamp, peerId: item.message.id.peerId)
+                        self.store(.message(message: MessageReference(item.message), media: media), timestamp: item.message.timestamp, peerId: item.message.id.peerId)
                         break
                     }
                 }

@@ -235,6 +235,7 @@ public func customeOptionsController(context: AccountContext, category: CustomeO
             case .archiveSettings: navigation.push(localArchiveSettingsController(context: context))
             case .archiveGallery: navigation.push(localArchiveMediaGalleryController(context: context))
             case .timedMediaInformation: navigation.push(localTimedMediaInformationController(context: context))
+            case .incomingPhotos: navigation.push(saveIncomingMediaController(context: context, scope: .peerType(.privateChats)))
             case .mediaSaving: navigation.push(dataAndStorageController(context: context))
             case .privacyAds: navigation.push(localPrivacyAdsSettingsController(context: context))
             case .privacySettings: navigation.push(makePrivacyAndSecurityController(context: context))

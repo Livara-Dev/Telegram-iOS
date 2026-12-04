@@ -8,6 +8,9 @@ final class CustomeOptionsCatalogTests: XCTestCase {
         XCTAssertEqual(CustomeOptionsCatalog.title, "More Features")
         XCTAssertEqual(CustomeOptionsCategory.allCases.count, 15)
         XCTAssertEqual(Set(CustomeOptionsCategory.allCases.map { $0.rawValue }).count, 15)
+        let grouped = CustomeOptionsCatalog.groups.flatMap { $0.categories }
+        XCTAssertEqual(grouped.count, CustomeOptionsCategory.allCases.count)
+        XCTAssertEqual(Set(grouped), Set(CustomeOptionsCategory.allCases))
         for category in CustomeOptionsCategory.allCases {
             XCTAssertFalse(category.title.isEmpty)
             XCTAssertFalse(category.detail.isEmpty)
@@ -30,6 +33,8 @@ final class CustomeOptionsCatalogTests: XCTestCase {
         XCTAssertEqual(CustomeOptionsCatalog.categories(matching: "   \n"), CustomeOptionsCategory.allCases)
         XCTAssertEqual(CustomeOptionsCatalog.categories(matching: "HISTÓRY edited"), [.deletedMessages])
         XCTAssertEqual(CustomeOptionsCatalog.categories(matching: "view once"), [.timedMedia])
+        XCTAssertEqual(CustomeOptionsCatalog.categories(matching: "bot photos"), [.mediaSaving])
+        XCTAssertEqual(CustomeOptionsCatalog.links(for: .mediaSaving).first?.action, .incomingPhotos)
         XCTAssertEqual(CustomeOptionsCatalog.categories(matching: "stickers typing"), [.ghostMode])
         XCTAssertTrue(CustomeOptionsCatalog.categories(matching: "does-not-exist-here").isEmpty)
     }
