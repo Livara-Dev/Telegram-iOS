@@ -511,10 +511,19 @@ class DisposableRendererSimulator:
             raise InvalidVisualEvidence('Invalid recording lifecycle')
         self.output.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.recording_log = tempfile.TemporaryFile()
-        self.recorder = subprocess.Popen(['xcrun', 'simctl', 'io', self.identifier, 'recordVideo', '--codec=h264', '--force', str(self.output / 'interaction.mp4')], stdout=subprocess.DEVNULL, stderr=self.recording_log)
-        deadline = time.monotonic() + 15
+        movie = self.output / 'interaction.mp4'
+        if movie.exists():
+            raise InvalidVisualEvidence('Recorder output must start empty')
+        self.recorder = subprocess.Popen(['xcrun', 'simctl', 'io', self.identifier, 'recordVideo', '--codec=h264', '--force', str(movie)], stdout=self.recording_log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 60
         while self.recorder.poll() is None and time.monotonic() < deadline:
-            if b'Recording started' in os.pread(self.recording_log.fileno(), 8192, 0):
+            # simctl versions differ in where and when they print their ready message.
+            # A newly written QuickTime/MP4 header also confirms the live recorder opened the output.
+            header = b''
+            if movie.is_file():
+                with movie.open('rb') as recording:
+                    header = recording.read(12)
+            if header[4:8] == b'ftyp' or b'recording started' in os.pread(self.recording_log.fileno(), 8192, 0).lower():
                 self.recording_started = True
                 return
             time.sleep(0.1)
