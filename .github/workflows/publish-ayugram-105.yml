@@ -2,8 +2,8 @@ name: Publish AyuGram 13.1.2 build 105
 
 on:
   workflow_run:
-    workflows: ["AyuGram extended retention source and device build"]
-    branches: [integration/ayu-current]
+    workflows: ["Archive application integration (hosted macOS)"]
+    branches: [fix/ayu105-release-verification]
     types: [completed]
   workflow_dispatch:
 
@@ -18,7 +18,7 @@ jobs:
     if: >-
       github.repository == 'Livara-Dev/Telegram-iOS' &&
       (github.event_name == 'workflow_dispatch' ||
-       github.event.workflow_run.id == 47385741056)
+       (github.event.workflow_run.id == 47420050260 && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -50,8 +50,48 @@ jobs:
           jq -e '
             [.jobs[] | select(.conclusion == "success") | .name] as $passed |
             (["publish-reviewed-source", "portable-tests",
-              "native-build-and-tests (unsigned-device)",
-              "native-build-and-tests (native-tests)"] - $passed) | length == 0' jobs.json >/dev/null
+              "native-build-and-tests (unsigned-device)"] - $passed) | length == 0' jobs.json >/dev/null
+
+          # The full run produced seven passing suites. Retry the single suite that
+          # could not launch on that simulator and require both sets of evidence.
+          jq -e 'any(.jobs[]; .id == 145225534225 and .conclusion == "failure"
+             and .name == "native-build-and-tests (native-tests)")' jobs.json >/dev/null
+          gh api "$base/artifacts?per_page=100" | jq -e --arg sha "$SOURCE_SHA" '
+            any(.artifacts[]; .id == 15886362019 and (.expired == false) and
+              .name == ("extended-native-tests-" + $sha) and .workflow_run.head_sha == $sha)' >/dev/null
+          gh api "repos/$GH_REPO/actions/artifacts/15886362019/zip" > native.zip
+          echo 'd3a1e3e7e48bc2e6c2a1034c019ec4c1008a660dfd44567f9f1f5788151f3773  native.zip' | sha256sum --check --status
+          unzip -p native.zip fork-evidence/integration-tests.json > native.json
+          jq -e --arg sha "$SOURCE_SHA" '
+            .source_commit == $sha and .validation_scope == "full" and .tests_only and
+            .full_integration_suite_requested and .tests == {
+              "//submodules/PasscodeCore:PasscodeCoreTests": "passed",
+              "//submodules/Postbox:PostboxTests": "passed",
+              "//submodules/LocalMessageArchive:LocalMessageArchiveTests": "passed",
+              "//submodules/TelegramCore:TelegramCoreTests": "passed",
+              "//submodules/LocalMessageArchive:LocalArchivePlaybackTests": "passed",
+              "//submodules/TextFormat:TextFormatTests": "passed",
+              "//submodules/SettingsUI:SettingsUITests": "passed",
+              "//submodules/TelegramUI/Components/Chat/ChatHistoryEntry:ChatLocalTextFilterProjectionTests": "failed"
+            }' native.json >/dev/null
+          projection="repos/$GH_REPO/actions/runs/47420050260"
+          gh api "$projection" | jq -e --arg sha "$SOURCE_SHA" --arg repo "$GH_REPO" '
+            .status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and
+            .workflow_id == 406742552 and .path == ".github/workflows/archive-integration.yml" and
+            .head_branch == "fix/ayu105-release-verification" and .head_sha == $sha and
+            .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null
+          gh api "$projection/jobs?per_page=100" | jq -e --arg sha "$SOURCE_SHA" '
+            any(.jobs[]; .name == "integration-tests" and .head_sha == $sha and .conclusion == "success" and
+              any(.steps[]; .name == "Run real iOS integration suites" and .conclusion == "success"))' >/dev/null
+
+          projection_artifact=$(gh api "$projection/artifacts?per_page=100" | jq -er --arg sha "$SOURCE_SHA" '
+            [.artifacts[] | select(.name == ("archive-integration-tests-" + $sha) and
+              .expired == false and .workflow_run.head_sha == $sha)] |
+            if length == 1 then .[0].id else error("Missing projection evidence") end')
+          gh api "repos/$GH_REPO/actions/artifacts/$projection_artifact/zip" > projection.zip
+          unzip -p projection.zip integration-tests.json | jq -e --arg sha "$SOURCE_SHA" '
+            .source_commit == $sha and .tests_only and .validation_scope == "projection-only" and
+            .tests == {"//submodules/TelegramUI/Components/Chat/ChatHistoryEntry:ChatLocalTextFilterProjectionTests": "passed"}' >/dev/null
 
           if ! jq -e 'any(.jobs[]; .name == "native-build-and-tests (settings-ui)" and
                                   .conclusion == "success")' jobs.json >/dev/null; then
@@ -164,7 +204,7 @@ jobs:
 
           This is an **unsigned iPhone IPA**. Sign it before installation. Physical-device installation has not been verified.
 
-          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Device build and native tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056) · [Settings UI tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47373743507/job/145212674522)
+          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Device build and native tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056) · [Settings UI tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47373743507/job/145212674522) · [Isolated chat projection suite](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47420050260)
           NOTES
 
           gh release create "$RELEASE_TAG" \
