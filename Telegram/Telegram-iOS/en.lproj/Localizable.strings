@@ -6801,6 +6801,9 @@ Sorry for the inconvenience.";
 
 "Gallery.SaveToGallery" = "Save to Gallery";
 "Gallery.ImageSaved" = "Image Saved";
+// AyuGram iOS, 2026-12-04
+"Gallery.SavingImage" = "Saving image…";
+"Gallery.ImageSaveFailed" = "Couldn’t save this image to Photos. Open the image and try again.";
 "Gallery.VideoSaved" = "Video Saved";
 "Gallery.ImagesAndVideosSaved" = "Media Saved";
 "Gallery.WaitForVideoDownoad" = "Please wait for the video to be fully downloaded.";

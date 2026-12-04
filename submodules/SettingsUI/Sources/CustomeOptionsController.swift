@@ -40,28 +40,16 @@ public struct CustomeOptionsPalette {
 
 private final class CustomeOptionsHeader: UIView {
     let search = UISearchBar()
-    private let titleLabel = UILabel()
-    private let subtitleLabel = UILabel()
     private let showsSearch: Bool
 
     init(mode: CustomeOptionsMode) {
         self.showsSearch = mode == .dashboard
         super.init(frame: .zero)
-        self.search.searchBarStyle = .minimal
-        self.search.placeholder = "Search features"
-        self.search.accessibilityIdentifier = "ayugram.custom-options.search"
         self.accessibilityIdentifier = "ayugram.custom-options.header"
-        self.titleLabel.text = "More Features"
-        self.titleLabel.font = UIFont.systemFont(ofSize: 27.0, weight: .bold)
-        self.titleLabel.adjustsFontForContentSizeCategory = true
-        self.titleLabel.accessibilityIdentifier = "more-features.hero-title"
-        self.subtitleLabel.text = "Make Telegram yours."
-        self.subtitleLabel.font = UIFont.preferredFont(forTextStyle: .subheadline)
-        self.subtitleLabel.adjustsFontForContentSizeCategory = true
-        self.subtitleLabel.accessibilityIdentifier = "more-features.hero-subtitle"
         if self.showsSearch {
-            self.addSubview(self.titleLabel)
-            self.addSubview(self.subtitleLabel)
+            self.search.searchBarStyle = .minimal
+            self.search.placeholder = "Search features"
+            self.search.accessibilityIdentifier = "ayugram.custom-options.search"
             self.addSubview(self.search)
         }
     }
@@ -69,8 +57,6 @@ private final class CustomeOptionsHeader: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func update(palette: CustomeOptionsPalette) {
-        self.titleLabel.textColor = palette.text
-        self.subtitleLabel.textColor = palette.secondaryText
         self.search.overrideUserInterfaceStyle = palette.dark ? .dark : .light
         self.search.tintColor = palette.accent
         self.search.searchTextField.textColor = palette.text
@@ -80,14 +66,12 @@ private final class CustomeOptionsHeader: UIView {
     }
 
     func height(for width: CGFloat) -> CGFloat {
-        return self.showsSearch ? 124.0 : 8.0
+        return self.showsSearch ? self.search.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height + 8.0 : 8.0
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        self.titleLabel.frame = CGRect(x: 20.0, y: 8.0, width: max(0, self.bounds.width - 40.0), height: 34.0)
-        self.subtitleLabel.frame = CGRect(x: 20.0, y: 40.0, width: max(0, self.bounds.width - 40.0), height: 20.0)
-        self.search.frame = CGRect(x: 8.0, y: 62.0, width: max(0, self.bounds.width - 16.0), height: 54.0)
+        self.search.frame = self.bounds.insetBy(dx: 8.0, dy: 4.0)
     }
 }
 
@@ -128,9 +112,9 @@ public final class CustomeOptionsController: ViewController, UITableViewDataSour
         self.table.dataSource = self
         self.table.delegate = self
         self.table.rowHeight = UITableView.automaticDimension
-        self.table.separatorStyle = .none
+        self.table.separatorStyle = .singleLine
         if #available(iOS 15.0, *) { self.table.sectionHeaderTopPadding = 10.0 }
-        self.table.estimatedRowHeight = 52.0
+        self.table.estimatedRowHeight = 64.0
         self.table.keyboardDismissMode = .interactive
         self.table.contentInsetAdjustmentBehavior = .never
         self.table.accessibilityIdentifier = "ayugram.custom-options.list"
@@ -214,12 +198,14 @@ public final class CustomeOptionsController: ViewController, UITableViewDataSour
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { self.setSearchQuery(searchText) }
     public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
 
-    private var categories: [CustomeOptionsCategory] { CustomeOptionsCatalog.categories(matching: self.query) }
+    private func categories(in section: Int) -> [CustomeOptionsCategory] {
+        return self.showsQuickControls ? CustomeOptionsCatalog.groups[section - 1].categories : CustomeOptionsCatalog.categories(matching: self.query)
+    }
     private var showsQuickControls: Bool { self.mode == .dashboard && self.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     public func numberOfSections(in tableView: UITableView) -> Int {
         switch self.mode {
-        case .dashboard: return self.showsQuickControls ? 2 : 1
+        case .dashboard: return self.showsQuickControls ? CustomeOptionsCatalog.groups.count + 1 : 1
         case .category: return 1
         }
     }
@@ -227,20 +213,22 @@ public final class CustomeOptionsController: ViewController, UITableViewDataSour
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch self.mode {
         case .dashboard:
-            return self.showsQuickControls && section == 0 ? CustomeOptionsToggle.allCases.count : self.categories.count
+            return self.showsQuickControls && section == 0 ? CustomeOptionsToggle.allCases.count : self.categories(in: section).count
         case let .category(category): return CustomeOptionsCatalog.links(for: category).count
         }
     }
 
     public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch self.mode {
-        case .dashboard: return self.showsQuickControls && section == 0 ? "QUICK CONTROLS" : "EXPLORE"
+        case .dashboard:
+            guard self.showsQuickControls else { return nil }
+            return section == 0 ? "Quick controls" : CustomeOptionsCatalog.groups[section - 1].title
         case .category: return nil
         }
     }
 
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        return self.mode == .dashboard && self.categories.isEmpty ? "No matching settings" : nil
+        return self.mode == .dashboard && !self.showsQuickControls && self.categories(in: section).isEmpty ? "No matching settings" : nil
     }
 
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -249,23 +237,20 @@ public final class CustomeOptionsController: ViewController, UITableViewDataSour
         let identifier = isToggle ? "custom-toggle" : "custom-link"
         let cell = tableView.dequeueReusableCell(withIdentifier: identifier) ?? UITableViewCell(style: .subtitle, reuseIdentifier: identifier)
         cell.backgroundColor = self.palette.surface
-        cell.contentView.backgroundColor = self.palette.surface
-        cell.contentView.layer.cornerRadius = 15.0
-        cell.contentView.layer.masksToBounds = true
         cell.textLabel?.textColor = self.palette.text
-        cell.textLabel?.font = UIFont.systemFont(ofSize: 16.0, weight: .semibold)
-        cell.textLabel?.numberOfLines = 2
+        cell.textLabel?.font = UIFont.preferredFont(forTextStyle: .headline)
+        cell.textLabel?.numberOfLines = 0
         cell.textLabel?.adjustsFontForContentSizeCategory = true
         cell.detailTextLabel?.textColor = self.palette.secondaryText
-        cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .caption1)
-        cell.detailTextLabel?.numberOfLines = 1
+        cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        cell.detailTextLabel?.numberOfLines = 0
         cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
         cell.selectionStyle = isToggle ? .none : .default
         if isToggle {
             let toggle = CustomeOptionsToggle.allCases[indexPath.row]
             cell.textLabel?.text = toggle.title
             cell.detailTextLabel?.text = self.state.isAvailable(toggle) ? nil : "Unavailable"
-            cell.imageView?.image = UIImage(systemName: toggle.symbol)?.withTintColor(self.palette.accent, renderingMode: .alwaysOriginal)
+            cell.imageView?.image = self.icon(toggle.symbol)
             let control = UISwitch()
             control.tag = indexPath.row
             control.onTintColor = self.palette.accent
@@ -285,21 +270,33 @@ public final class CustomeOptionsController: ViewController, UITableViewDataSour
             let rowId: String
             switch self.mode {
             case .dashboard:
-                let category = self.categories[indexPath.row]
+                let category = self.categories(in: indexPath.section)[indexPath.row]
                 title = category.title; detail = category.detail; symbol = category.symbol; rowId = category.rawValue
             case let .category(category):
                 let link = CustomeOptionsCatalog.links(for: category)[indexPath.row]
                 title = link.title; detail = link.detail; symbol = link.symbol; rowId = category.rawValue + "." + String(indexPath.row)
             }
             cell.textLabel?.text = title
-            cell.detailTextLabel?.text = nil
-            cell.accessibilityHint = detail
-            cell.imageView?.image = UIImage(systemName: symbol)?.withTintColor(self.palette.accent, renderingMode: .alwaysOriginal)
+            cell.detailTextLabel?.text = detail
+            cell.imageView?.image = self.icon(symbol)
             cell.accessoryView = nil
             cell.accessoryType = .disclosureIndicator
             cell.accessibilityIdentifier = "ayugram.custom-options.category." + rowId
         }
         return cell
+    }
+
+    private func icon(_ name: String) -> UIImage? {
+        guard !self.traitCollection.preferredContentSizeCategory.isAccessibilityCategory else { return nil }
+        let configuration = UIImage.SymbolConfiguration(pointSize: 17.0, weight: .semibold)
+        guard let image = UIImage(systemName: name, withConfiguration: configuration) else { return nil }
+        let size = CGSize(width: 32.0, height: 32.0)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            self.palette.accent.withAlphaComponent(self.palette.dark ? 0.24 : 0.12).setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 9.0).fill()
+            let origin = CGPoint(x: (size.width - image.size.width) / 2, y: (size.height - image.size.height) / 2)
+            image.withTintColor(self.palette.accent, renderingMode: .alwaysOriginal).draw(at: origin)
+        }.withRenderingMode(.alwaysOriginal)
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -308,7 +305,7 @@ public final class CustomeOptionsController: ViewController, UITableViewDataSour
         self.header.search.resignFirstResponder()
         switch self.mode {
         case .dashboard:
-            let category = self.categories[indexPath.row]
+            let category = self.categories(in: indexPath.section)[indexPath.row]
             let links = CustomeOptionsCatalog.links(for: category)
             if links.count == 1, let action = links.first?.action {
                 if action == .resetActiveFeatures { self.confirmReset() } else { self.openAction(action) }

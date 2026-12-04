@@ -52,6 +52,7 @@ ADDED_FILES = {
     "submodules/SettingsUI/Sources/LocalPrivacyAdsSettingsController.swift",
     "submodules/SettingsUI/Sources/LocalTimedMediaInformationController.swift",
     "submodules/SettingsUI/Tests/CustomeOptionsCatalogTests.swift",
+    "submodules/TelegramCore/Tests/MessagePhotoForSavingTests.swift",
     "submodules/SettingsUI/Tests/UltraBatterySaverTests.swift",
     "submodules/TelegramCore/Tests/LocalPrivacyAdsTests.swift",
     "Tests/NativeSecurityHost/BUILD",
@@ -78,6 +79,10 @@ ADDED_FILES = {
 # gitlinks, stays pinned. An allowlist is a scope tripwire, not a semantic audit of
 # every change within these files; reviewers must inspect their Git diffs.
 REVIEWED_MODIFICATIONS = {
+    "Telegram/Telegram-iOS/en.lproj/Localizable.strings": "localized Photos save progress and failure feedback",
+    "submodules/TelegramCore/Sources/Utils/MessageUtils.swift": "classify ordinary cloud photo attachments for Photos export",
+    "submodules/TelegramUI/Sources/StoreDownloadedMedia.swift": "apply per-chat Photos preferences to eligible downloaded images and verify message and peer protection before export",
+    "submodules/SaveToCameraRoll/Sources/SaveToCameraRoll.swift": "save original ordinary cloud photos and image documents with Photos authorization and current message protection checks",
     'submodules/AccountUtils/Sources/AccountUtils.swift': 'local installation account capacity of 50 without changing server entitlements or authentication',
     'submodules/SettingsUI/Sources/LogoutOptionsController.swift': 'consistent local account count and truthful local-capacity alert',
     'submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift': 'consistent local account count and truthful local-capacity alert',
@@ -162,7 +167,7 @@ REVIEWED_MODIFICATIONS = {
     "submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift": "presentation-only filter state and separate local archive entry identity; no canonical Telegram message fabrication",
     "submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift": "controller-scoped reveal state and separate read-only archive timeline/media actions",
     "submodules/TelegramUI/Sources/ChatHistoryListNode.swift": "bounded local filtering/archive projections, canonical-only read/navigation anchors and removal of optional viewport analytics",
-    "submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift": "create local literal rule from eligible message text",
+    "submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift": "create local literal filters, save ordinary photo attachments and forward eligible album selections",
     "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift": "render local text placeholder and guard hidden-message actions",
     "submodules/TelegramUI/Components/Chat/ChatMessageItemView/Sources/ChatMessageItemView.swift": "redact hidden message accessibility data",
     "Telegram/BUILD": "fork display/icon/base-bundle metadata and isolated test-host string resources",

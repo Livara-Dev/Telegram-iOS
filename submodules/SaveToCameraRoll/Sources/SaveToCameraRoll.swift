@@ -1,4 +1,6 @@
+// Modified for AyuGram iOS on 2026-12-04.
 import Foundation
+import ImageIO
 import UIKit
 import SwiftSignalKit
 import TelegramCore
@@ -95,6 +97,65 @@ public func fetchMediaData(context: AccountContext, userLocation: MediaResourceU
     } else {
         return .complete()
     }
+}
+
+public enum MessagePhotoSaveResult {
+    case saved
+    case accessDenied
+    case failed
+}
+
+/// Fetches the original, rechecks the message and reports the actual Photos transaction result.
+public func saveMessagePhotoToCameraRoll(context: AccountContext, message: EngineRawMessage) -> Signal<MessagePhotoSaveResult, NoError> {
+    guard let reference = messagePhotoForSaving(message) else { return .single(.failed) }
+    let access = Signal<Bool, NoError> { subscriber in
+        DeviceAccess.authorizeAccess(to: .mediaLibrary(.save), presentationData: context.sharedContext.currentPresentationData.with { $0 }, present: { controller, arguments in
+            context.sharedContext.presentGlobalController(controller, arguments)
+        }, openSettings: context.sharedContext.applicationBindings.openSettings, { allowed in
+            subscriber.putNext(allowed)
+            subscriber.putCompletion()
+        })
+        return EmptyDisposable
+    }
+    return access
+    |> mapToSignal { allowed -> Signal<MessagePhotoSaveResult, NoError> in
+        guard allowed else { return .single(.accessDenied) }
+        let downloaded: Signal<EngineFetchResourceSourceType, NoError> = context.engine.resources.fetch(
+            reference: reference, userLocation: .peer(message.id.peerId), userContentType: .image, reportResultStatus: true
+        ) |> `catch` { _ in .complete() }
+        return downloaded |> take(1) |> mapToSignal { _ in
+            context.engine.resources.data(resource: EngineMediaResource(reference.resource))
+        }
+        |> filter { $0.isComplete }
+        |> take(1)
+        |> mapToSignal { data -> Signal<MessagePhotoSaveResult, NoError> in
+            return context.engine.data.get(
+                TelegramEngine.EngineData.Item.Messages.Message(id: message.id),
+                TelegramEngine.EngineData.Item.Peer.CopyProtectionEnabled(id: message.id.peerId),
+                TelegramEngine.EngineData.Item.Peer.MyCopyProtectionEnabled(id: message.id.peerId)
+            )
+            |> mapToSignal { current, protected, myProtected -> Signal<MessagePhotoSaveResult, NoError> in
+                guard !protected, !myProtected, let current,
+                      messagePhotoForSaving(current._asMessage())?.resource.id == reference.resource.id else { return .single(.failed) }
+                let url = URL(fileURLWithPath: data.path)
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let type = CGImageSourceGetType(source), CGImageSourceGetCount(source) > 0 else { return .single(.failed) }
+                return Signal { subscriber in
+                    PHPhotoLibrary.shared().performChanges({
+                        let options = PHAssetResourceCreationOptions()
+                        options.uniformTypeIdentifier = type as String
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: options)
+                    }, completionHandler: { success, _ in
+                        subscriber.putNext(success ? .saved : .failed)
+                        subscriber.putCompletion()
+                    })
+                    return EmptyDisposable
+                }
+            }
+        }
+    }
+    |> then(.single(.failed))
+    |> take(1)
 }
 
 public func saveToCameraRoll(context: AccountContext, userLocation: MediaResourceUserLocation, customUserContentType: MediaResourceUserContentType? = nil, mediaReference: AnyMediaReference, video: AnyMediaReference? = nil) -> Signal<Float, NoError> {

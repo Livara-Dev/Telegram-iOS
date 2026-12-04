@@ -1,5 +1,5 @@
 // Modified for AyuGram iOS.
-// Modification dates recorded in Git history: 2026-11-04, 2026-11-05, 2026-11-06.
+// Modification dates recorded in Git history: 2026-11-04, 2026-11-05, 2026-11-06, 2026-12-04.
 // See this file's history for the corresponding changes.
 import Foundation
 import UIKit
@@ -52,6 +52,8 @@ private struct MessageContextMenuData {
     let canSelect: Bool
     let resourceStatus: EngineMediaResource.FetchStatus?
     let messageActions: ChatAvailableMessageActions
+    let allowsMediaExport: Bool
+    let canForwardTappedItem: Bool
 }
 
 func canEditMessage(context: AccountContext, limitsConfiguration: EngineConfiguration.Limits, message: EngineRawMessage) -> Bool {
@@ -895,11 +897,21 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
     
     let isScheduled = chatPresentationInterfaceState.subject == .scheduledMessages
     
+    let albumActions = context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: Set(messages.map { $0.id }), keepUpdated: false)
+    let actionsForMenu: Signal<(album: ChatAvailableMessageActions, tapped: ChatAvailableMessageActions?), NoError>
+    if messages.count > 1 && !selectAll {
+        let tappedActions = context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: [message.id], keepUpdated: false)
+        actionsForMenu = combineLatest(albumActions, tappedActions)
+        |> map { album, tapped in (album, Optional(tapped)) }
+    } else {
+        actionsForMenu = albumActions |> map { ($0, nil) }
+    }
+
     let dataSignal: Signal<(MessageContextMenuData, [EngineMessage.Id: ChatUpdatingMessageMedia], InfoSummaryData, AppConfiguration, Bool, Int32, AvailableReactions?, TranslationSettings, LoggingSettings, NotificationSoundList?, EnginePeer?), NoError> = combineLatest(
         loadLimits,
         loadStickerSaveStatusSignal,
         loadResourceStatusSignal,
-        context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: Set(messages.map { $0.id }), keepUpdated: false),
+        actionsForMenu,
         context.account.pendingUpdateMessageManager.updatingMessageMedia
         |> take(1),
         infoSummaryData,
@@ -910,7 +922,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
         context.engine.peers.notificationSoundList() |> take(1),
         context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
     )
-    |> map { limitsAndAppConfig, stickerSaveStatus, resourceStatus, messageActions, updatingMessageMedia, infoSummaryData, isMessageRead, messageViewsPrivacyTips, availableReactions, sharedData, notificationSoundList, accountPeer -> (MessageContextMenuData, [EngineMessage.Id: ChatUpdatingMessageMedia], InfoSummaryData, AppConfiguration, Bool, Int32, AvailableReactions?, TranslationSettings, LoggingSettings, NotificationSoundList?, EnginePeer?) in
+    |> map { limitsAndAppConfig, stickerSaveStatus, resourceStatus, actionsForMenu, updatingMessageMedia, infoSummaryData, isMessageRead, messageViewsPrivacyTips, availableReactions, sharedData, notificationSoundList, accountPeer -> (MessageContextMenuData, [EngineMessage.Id: ChatUpdatingMessageMedia], InfoSummaryData, AppConfiguration, Bool, Int32, AvailableReactions?, TranslationSettings, LoggingSettings, NotificationSoundList?, EnginePeer?) in
         let (limitsConfiguration, appConfig) = limitsAndAppConfig
         var canEdit = false
         if !isAction {
@@ -932,7 +944,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             loggingSettings = LoggingSettings.defaultSettings
         }
         
-        var messageActions = messageActions
+        var messageActions = actionsForMenu.album
+        let itemActions = actionsForMenu.tapped ?? messageActions
+        let allowsMediaExport = itemActions.options.contains(.externalShare) && !itemActions.isCopyProtected
         if isEmbeddedMode {
             messageActions = ChatAvailableMessageActions(
                 options: messageActions.options.intersection([.deleteLocally, .deleteGlobally, .forward]),
@@ -955,7 +969,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             canEdit: canEdit && !isEmbeddedMode,
             canSelect: canSelect && !isEmbeddedMode,
             resourceStatus: resourceStatus,
-            messageActions: messageActions
+            messageActions: messageActions,
+            allowsMediaExport: allowsMediaExport,
+            canForwardTappedItem: actionsForMenu.tapped.map { $0.options.contains(.forward) && !$0.isCopyProtected } ?? false
         )
         
         return (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer)
@@ -1519,7 +1535,29 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             }
         }
         
-        if resourceAvailable, !message.containsSecretMedia && !isCopyProtected {
+        let canExportMedia = data.allowsMediaExport && !isCopyProtected && !message.isSelfExpiring
+        if canExportMedia, messagePhotoForSaving(message) != nil {
+            actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Gallery_SaveImage, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Save"), color: theme.actionSheet.primaryTextColor)
+            }, action: { _, finish in
+                finish(.default)
+                let strings = chatPresentationInterfaceState.strings
+                if !resourceAvailable {
+                    controllerInteraction.displayUndo(.info(title: nil, text: strings.Gallery_SavingImage, timeout: 2.0, customUndoText: nil))
+                }
+                let _ = (saveMessagePhotoToCameraRoll(context: context, message: message)
+                |> deliverOnMainQueue).startStandalone(next: { result in
+                    switch result {
+                    case .saved:
+                        controllerInteraction.displayUndo(.mediaSaved(text: strings.Gallery_ImageSaved))
+                    case .failed:
+                        controllerInteraction.displayUndo(.info(title: nil, text: strings.Gallery_ImageSaveFailed, timeout: nil, customUndoText: nil))
+                    case .accessDenied:
+                        break // DeviceAccess presents the Photos permission guidance.
+                    }
+                })
+            })))
+        } else if resourceAvailable, canExportMedia {
             var mediaReference: AnyMediaReference?
             var isVideo = false
             for media in message.effectiveMedia {
@@ -1961,17 +1999,27 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             })))
         }
 
-        if data.messageActions.options.contains(.forward) {
-            if !isCopyProtected {
-                actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuForward, icon: { theme in
-                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
-                }, action: { _, f in
-                    interfaceInteraction.forwardMessages(selectAll || isImage ? messages : [message])
-                    f(.dismissWithoutContent)
-                })))
-            }
+        func appendForwardAction(_ targets: [EngineRawMessage], title: String) {
+            guard !isCopyProtected, targets.allSatisfy({ message in
+                message.id.peerId.namespace != Namespaces.Peer.SecretChat && message.autoclearAttribute == nil &&
+                    message.autoremoveAttribute?.timeout != viewOnceTimeout && !message.containsSecretMedia
+            }) else { return }
+            actions.append(.action(ContextMenuActionItem(text: title, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
+            }, action: { _, finish in
+                interfaceInteraction.forwardMessages(targets)
+                finish(.dismissWithoutContent)
+            })))
         }
-        
+        let strings = chatPresentationInterfaceState.strings
+        if data.canForwardTappedItem {
+            appendForwardAction([message], title: strings.Conversation_ForwardOptions_ForwardTitleSingle)
+        }
+        if data.messageActions.options.contains(.forward) && !data.messageActions.isCopyProtected {
+            let title = messages.count == 1 ? strings.Conversation_ContextMenuForward : strings.Conversation_ForwardOptions_ForwardTitle(Int32(messages.count))
+            appendForwardAction(messages, title: title)
+        }
+
         if data.messageActions.options.contains(.report) {
             actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuReport, icon: { theme in
                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Report"), color: theme.actionSheet.primaryTextColor)

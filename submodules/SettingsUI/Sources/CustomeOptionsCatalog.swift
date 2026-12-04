@@ -45,7 +45,7 @@ public enum CustomeOptionsCategory: String, CaseIterable {
         case .ghostMode: return "Choose privacy protections for this account"
         case .deletedMessages: return "Encrypted history, edits and exclusions"
         case .timedMedia: return "What can and cannot be retained"
-        case .mediaSaving: return "Archived media and download settings"
+        case .mediaSaving: return "Save photos from bots and private chats"
         case .localPremium: return "Local cosmetics without server entitlements"
         case .privacyAds: return "Local sponsored-message controls and privacy"
         case .messageFilters: return "Hide unwanted content on this device"
@@ -85,7 +85,7 @@ public enum CustomeOptionsCategory: String, CaseIterable {
         case .ghostMode: return "read receipts story views online offline typing sticker stickers recording upload privacy"
         case .deletedMessages: return "deleted edited edit version timeline archive capture preservation exclusions bots sender chat"
         case .timedMedia: return "view once view-once viewonce self destruct self-destruct disappearing auto delete expiration ttl photos videos voice secret"
-        case .mediaSaving: return "photo video gif animation voice document file gallery download save"
+        case .mediaSaving: return "photos bot bots private chats camera roll automatic image document gallery download save video gif animation voice file"
         case .localPremium: return "cosmetic animation app icon icons premium local server entitlement accent violet ocean forest sunset rose reduced reduce motion bundled"
         case .privacyAds: return "sponsored advertisements ads promotion privacy local"
         case .messageFilters: return "filter spam blocked user text case sensitive regex regular expression unwanted advertising"
@@ -107,6 +107,7 @@ public enum CustomeOptionsAction: Equatable {
     case archiveSettings
     case archiveGallery
     case timedMediaInformation
+    case incomingPhotos
     case mediaSaving
     case privacyAds
     case privacySettings
@@ -212,6 +213,13 @@ public struct CustomeOptionsLink: Equatable {
 
 public enum CustomeOptionsCatalog {
     public static let title = "More Features"
+    static let groups: [(title: String, categories: [CustomeOptionsCategory])] = [
+        ("Chats & media", [.mediaSaving, .smartInbox, .messageFilters, .deletedMessages, .mediaVault]),
+        ("Privacy", [.ghostMode, .privacyAds, .timedMedia]),
+        ("Appearance", [.chatStudio, .appearance, .chatInterface, .localPremium]),
+        ("Device & storage", [.ultraBatterySaver, .storageBackup, .advanced])
+    ]
+
     public static let maximumQueryUTF16Length = 512
 
     public static func boundedQuery(_ query: String) -> String {
@@ -240,7 +248,11 @@ public enum CustomeOptionsCatalog {
         case .timedMedia:
             return [.init(title: "Timed-media support & limits", detail: "View-once, self-destruct and auto-delete rules", symbol: category.symbol, action: .timedMediaInformation)]
         case .mediaSaving:
-            return [gallery, .init(title: "Download & saving preferences", detail: "Native media download and Photos settings", symbol: "arrow.down.circle.fill", action: .mediaSaving)]
+            return [
+                .init(title: "Save incoming photos", detail: "Add a bot as an exception to save photos from that chat.", symbol: "photo.badge.plus", action: .incomingPhotos),
+                .init(title: "Download settings", detail: "Choose when to download photos and videos.", symbol: "arrow.down.circle.fill", action: .mediaSaving),
+                gallery
+            ]
         case .localPremium:
             return [.init(title: "Client colors & motion", detail: "Per-account accents and local icon access", symbol: "sparkles", action: .localCosmetics), appearance, .init(title: "Animations & power saving", detail: "Control the client’s supported visual effects", symbol: "sparkles", action: .animationSettings)]
         case .privacyAds:
