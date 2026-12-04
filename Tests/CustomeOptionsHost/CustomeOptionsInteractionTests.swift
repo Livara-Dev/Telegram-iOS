@@ -237,8 +237,13 @@ final class CustomeOptionsInteractionTests: XCTestCase {
         XCTAssertEqual(app.switches[self.prefix + "toggle.archive"].value as? String, "0")
         self.record("reset-confirmed", app: app)
 
+        // Keep the category fully visible after the reset scrolls the dashboard.
+        self.search("local premium", app: app)
         self.select("localPremium", app: app)
-        app.tables.cells[self.prefix + "category.localPremium.0"].tap()
+        let colors = app.tables.cells[self.prefix + "category.localPremium.0"]
+        XCTAssertTrue(colors.waitForExistence(timeout: 10))
+        XCTAssertTrue(colors.isHittable)
+        colors.tap()
         XCTAssertTrue(app.tables["ayugram.cosmetics.list"].waitForExistence(timeout: 5))
         self.record("cosmetics-before", app: app)
         app.tables.cells["ayugram.cosmetics.preset.1"].tap()
