@@ -898,13 +898,13 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
     let isScheduled = chatPresentationInterfaceState.subject == .scheduledMessages
     
     let albumActions = context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: Set(messages.map { $0.id }), keepUpdated: false)
-    let actionsForMenu: Signal<(ChatAvailableMessageActions, Bool), NoError>
+    let actionsForMenu: Signal<(album: ChatAvailableMessageActions, tapped: ChatAvailableMessageActions?), NoError>
     if messages.count > 1 && !selectAll {
         let tappedActions = context.sharedContext.chatAvailableMessageActions(engine: context.engine, accountPeerId: context.account.peerId, messageIds: [message.id], keepUpdated: false)
         actionsForMenu = combineLatest(albumActions, tappedActions)
-        |> map { album, tapped in (album, tapped.options.contains(.forward) && !tapped.isCopyProtected) }
+        |> map { album, tapped in (album, Optional(tapped)) }
     } else {
-        actionsForMenu = albumActions |> map { ($0, false) }
+        actionsForMenu = albumActions |> map { ($0, nil) }
     }
 
     let dataSignal: Signal<(MessageContextMenuData, [EngineMessage.Id: ChatUpdatingMessageMedia], InfoSummaryData, AppConfiguration, Bool, Int32, AvailableReactions?, TranslationSettings, LoggingSettings, NotificationSoundList?, EnginePeer?), NoError> = combineLatest(
@@ -944,8 +944,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             loggingSettings = LoggingSettings.defaultSettings
         }
         
-        var messageActions = actionsForMenu.0
-        let allowsMediaExport = messageActions.options.contains(.externalShare) && !messageActions.isCopyProtected
+        var messageActions = actionsForMenu.album
+        let itemActions = actionsForMenu.tapped ?? messageActions
+        let allowsMediaExport = itemActions.options.contains(.externalShare) && !itemActions.isCopyProtected
         if isEmbeddedMode {
             messageActions = ChatAvailableMessageActions(
                 options: messageActions.options.intersection([.deleteLocally, .deleteGlobally, .forward]),
@@ -970,7 +971,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             resourceStatus: resourceStatus,
             messageActions: messageActions,
             allowsMediaExport: allowsMediaExport,
-            canForwardTappedItem: actionsForMenu.1
+            canForwardTappedItem: actionsForMenu.tapped.map { $0.options.contains(.forward) && !$0.isCopyProtected } ?? false
         )
         
         return (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer)

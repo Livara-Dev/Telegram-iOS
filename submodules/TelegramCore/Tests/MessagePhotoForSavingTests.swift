@@ -33,7 +33,7 @@ final class MessagePhotoForSavingTests: XCTestCase {
         let attachments: [Media] = [image, self.file("IMAGE/PNG")]
         for attachment in attachments {
             let message = self.message(attachment)
-            guard case let .message(source, media)? = messagePhotoForSaving(message) else { return XCTFail("Expected the original photo attachment") }
+            guard case let .media(.message(source, media), _)? = messagePhotoForSaving(message) else { return XCTFail("Expected the original photo attachment") }
             XCTAssertEqual(source.id, message.id)
             XCTAssertEqual(media.id, attachment.id)
         }

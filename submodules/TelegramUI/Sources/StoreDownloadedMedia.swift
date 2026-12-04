@@ -9,41 +9,29 @@ import Photos
 import TelegramUIPreferences
 import AccountContext
 
-private func appSpecificAssetCollection() -> Signal<PHAssetCollection, NoError> {
+private func appSpecificAssetCollection() -> Signal<PHAssetCollection?, NoError> {
     return Signal { subscriber in
-        let fetchOption = PHFetchOptions()
-        let albumName = "Telegram"
-        fetchOption.predicate = NSPredicate(format: "title == '" + albumName + "'")
-        
-        let fetchResult = PHAssetCollection.fetchAssetCollections(
-            with: .album,
-            subtype: .albumRegular,
-            options: fetchOption)
-        
-        if let collection = fetchResult.firstObject {
-            subscriber.putNext(collection)
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(format: "title == %@", "Telegram")
+        options.fetchLimit = 1
+        let lookup = {
+            PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options).firstObject
+        }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .denied || status == .restricted {
+            subscriber.putNext(nil)
+            subscriber.putCompletion()
+        } else if let album = lookup() {
+            subscriber.putNext(album)
             subscriber.putCompletion()
         } else {
             PHPhotoLibrary.shared().performChanges({
-                PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: albumName)
-            }, completionHandler: { success, error in
-                if let error = error {
-                    Logger.shared.log("appSpecificAssetCollection", "error: \(error)")
-                }
-                
-                if success {
-                    let fetchResult = PHAssetCollection.fetchAssetCollections(
-                        with: .album,
-                        subtype: .albumRegular,
-                        options: fetchOption)
-                    if let collection = fetchResult.firstObject {
-                        subscriber.putNext(collection)
-                        subscriber.putCompletion()
-                    }
-                }
+                PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: "Telegram")
+            }, completionHandler: { success, _ in
+                subscriber.putNext(success ? lookup() : nil)
+                subscriber.putCompletion()
             })
         }
-        
         return EmptyDisposable
     }
 }
@@ -100,7 +88,7 @@ private final class DownloadedMediaStoreContext {
             let settings = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.mediaAutoSaveSettings)?.get(MediaAutoSaveSettings.self) ?? .default
             let configuration = settings.exceptions.first(where: { $0.id == peerId })?.configuration ?? settings.configurations[peerType] ?? .default
             if assetType == .photo {
-                return configuration.photo && messagePhotoForSaving(message)?.media.id == mediaId
+                return configuration.photo && messagePhotoForSaving(message)?.resource.id == resource.id
             }
             guard let file = media.media as? TelegramMediaFile, let size = file.size else { return false }
             return configuration.video && size <= configuration.maximumVideoSize
@@ -145,25 +133,17 @@ private final class DownloadedMediaStoreContext {
                 guard !exists else { return .complete() }
 
                 return Signal { subscriber in
-                    let temp = assetType == .video ? TempBox.shared.tempFile(fileName: filename) : nil
-                    if let temp {
-                        do { try FileManager.default.copyItem(atPath: data.path, toPath: temp.path) }
-                        catch {
-                            TempBox.shared.dispose(temp)
-                            subscriber.putCompletion()
-                            return EmptyDisposable
-                        }
+                    if assetType == .video, let file = media.media as? TelegramMediaFile {
+                        options.uniformTypeIdentifier = UTType(mimeType: file.mimeType)?.identifier ?? UTType.quickTimeMovie.identifier
                     }
-                    let assetURL = temp.map { URL(fileURLWithPath: $0.path) } ?? url
                     PHPhotoLibrary.shared().performChanges({
                         let asset = PHAssetCreationRequest.forAsset()
-                        asset.addResource(with: assetType, fileURL: assetURL, options: options)
+                        asset.addResource(with: assetType, fileURL: url, options: options)
                         asset.creationDate = creationDate
                         if let placeholder = asset.placeholderForCreatedAsset {
                             PHAssetCollectionChangeRequest(for: collection)?.addAssets([placeholder] as NSArray)
                         }
                     }, completionHandler: { _, _ in
-                        if let temp { TempBox.shared.dispose(temp) }
                         subscriber.putCompletion()
                     })
                     return EmptyDisposable
@@ -181,14 +161,13 @@ private final class DownloadedMediaStoreManagerPrivateImpl {
     private var nextId: Int32 = 1
     private var storeContexts: [MediaId: DownloadedMediaStoreContext] = [:]
     
-    private let appSpecificAssetCollectionValue: Promise<PHAssetCollection>
+    private var albumRequest: Promise<PHAssetCollection?>?
     private let storeSettings = Promise<MediaAutoDownloadSettings>()
     
     init(queue: Queue, postbox: Postbox, accountManager: AccountManager<TelegramAccountManagerTypes>) {
         self.queue = queue
         self.postbox = postbox
         
-        self.appSpecificAssetCollectionValue = Promise(initializeOnFirstAccess: appSpecificAssetCollection())
         self.storeSettings.set(accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.automaticMediaDownloadSettings])
         |> map { sharedData -> MediaAutoDownloadSettings in
             if let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.automaticMediaDownloadSettings]?.get(MediaAutoDownloadSettings.self) {
@@ -209,6 +188,27 @@ private final class DownloadedMediaStoreManagerPrivateImpl {
         return nextId
     }
     
+    private func album() -> Signal<PHAssetCollection, NoError> {
+        return deferred { [weak self] in
+            guard let self else { return .complete() }
+            let request: Promise<PHAssetCollection?>
+            if let pending = self.albumRequest {
+                request = pending
+            } else {
+                // Share album creation across a burst of downloads. Re-query it
+                // on later saves if permission changes or the user deletes it.
+                let lookup = appSpecificAssetCollection() |> deliverOn(self.queue)
+                |> afterNext { [weak self] _ in self?.albumRequest = nil }
+                request = Promise(initializeOnFirstAccess: lookup)
+                self.albumRequest = request
+            }
+            return request.get() |> take(1) |> mapToSignal { album in
+                guard let album else { return .complete() }
+                return .single(album)
+            }
+        } |> runOn(self.queue)
+    }
+
     func store(_ media: AnyMediaReference, timestamp: Int32, peerId: EnginePeer.Id) {
         guard let id = media.media.id else {
             return
@@ -216,8 +216,7 @@ private final class DownloadedMediaStoreManagerPrivateImpl {
         if self.storeContexts[id] == nil {
             let context = DownloadedMediaStoreContext(queue: self.queue)
             self.storeContexts[id] = context
-            let appSpecificAssetCollectionValue = self.appSpecificAssetCollectionValue
-            context.start(postbox: self.postbox, collection: deferred { appSpecificAssetCollectionValue.get() }, peerId: peerId, timestamp: timestamp, media: media, completed: { [weak self, weak context] in
+            context.start(postbox: self.postbox, collection: self.album(), peerId: peerId, timestamp: timestamp, media: media, completed: { [weak self, weak context] in
                 guard let strongSelf = self, let context = context else {
                     return
                 }

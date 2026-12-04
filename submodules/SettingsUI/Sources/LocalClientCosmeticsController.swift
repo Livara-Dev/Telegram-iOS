@@ -35,8 +35,6 @@ public struct LocalClientCosmeticsViewState: Equatable {
 public final class LocalClientCosmeticsController: ViewController, UITableViewDataSource, UITableViewDelegate {
     private let choices: [LocalClientCosmeticsChoice]
     private let table = UITableView(frame: .zero, style: .insetGrouped)
-    private let bannerContainer = UIView()
-    private let banner = UILabel()
     private var palette: CustomeOptionsPalette
     private var state = LocalClientCosmeticsViewState()
     private var busy = false
@@ -61,19 +59,12 @@ public final class LocalClientCosmeticsController: ViewController, UITableViewDa
         self.selectAccent = selectAccent; self.setReducedMotion = setReducedMotion
         self.setBundledIcons = setBundledIcons; self.reset = reset; self.open = open
         super.init(navigationBarPresentationData: navigationBarPresentationData)
-        self.title = "Appearance"
+        self.title = "Colors & motion"
         self.table.dataSource = self; self.table.delegate = self
         self.table.rowHeight = UITableView.automaticDimension
         self.table.estimatedRowHeight = 52
         self.table.contentInsetAdjustmentBehavior = .never
         self.table.accessibilityIdentifier = "ayugram.cosmetics.list"
-        self.banner.text = ""
-        self.banner.numberOfLines = 0
-        self.banner.font = UIFont.preferredFont(forTextStyle: .headline)
-        self.banner.adjustsFontForContentSizeCategory = true
-        self.banner.accessibilityIdentifier = "ayugram.cosmetics.header"
-        self.bannerContainer.addSubview(self.banner)
-        self.table.tableHeaderView = self.bannerContainer
         self.stateDisposable.set((state |> deliverOnMainQueue).start(next: { [weak self] state in
             self?.state = state
             self?.table.reloadData()
@@ -104,7 +95,6 @@ public final class LocalClientCosmeticsController: ViewController, UITableViewDa
         self.table.backgroundColor = self.palette.background
         self.table.separatorColor = self.palette.separator
         self.table.overrideUserInterfaceStyle = self.palette.dark ? .dark : .light
-        self.banner.textColor = self.palette.accent
         self.table.reloadData()
     }
 
@@ -125,12 +115,7 @@ public final class LocalClientCosmeticsController: ViewController, UITableViewDa
         let top = self.layoutTop ?? self.view.safeAreaInsets.top
         self.table.frame = CGRect(x: 0, y: top, width: self.view.bounds.width, height: max(0, self.view.bounds.height - top))
         self.table.contentInset.bottom = max(self.layoutBottom, self.view.safeAreaInsets.bottom)
-        let height = ceil(self.banner.sizeThatFits(CGSize(width: max(1, self.table.bounds.width - 40), height: .greatestFiniteMagnitude)).height) + 36
-        self.banner.frame = CGRect(x: 20, y: 18, width: max(0, self.table.bounds.width - 40), height: max(0, height - 36))
-        if self.bannerContainer.frame.width != self.table.bounds.width || self.bannerContainer.frame.height != height {
-            self.bannerContainer.frame = CGRect(x: 0, y: 0, width: self.table.bounds.width, height: height)
-            self.table.tableHeaderView = self.bannerContainer
-        }
+        self.table.scrollIndicatorInsets = self.table.contentInset
     }
 
     public func numberOfSections(in tableView: UITableView) -> Int { return 4 }
@@ -138,12 +123,12 @@ public final class LocalClientCosmeticsController: ViewController, UITableViewDa
         switch section { case 0: return self.choices.count; case 1, 2: return 2; default: return 1 }
     }
     public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return ["ACCENT COLOR", "BEHAVIOR", "APP APPEARANCE", "RESET"][section]
+        return ["Accent color", "Motion & icons", "App appearance", "Reset"][section]
     }
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
-        case 0: return self.state.editable ? nil : "Appearance settings are read-only."
-        case 1: return "Local appearance only; no Premium subscription."
+        case 0: return self.state.editable ? nil : self.state.information
+        case 1: return "These controls apply to this account on this device."
         case 2: return "App icons and themes apply to all accounts."
         default: return nil
         }
@@ -158,13 +143,14 @@ public final class LocalClientCosmeticsController: ViewController, UITableViewDa
         cell.textLabel?.adjustsFontForContentSizeCategory = true
         cell.detailTextLabel?.textColor = self.palette.secondaryText
         cell.detailTextLabel?.numberOfLines = 0
-        cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .caption1)
+        cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .subheadline)
         cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
         switch indexPath.section {
         case 0:
             let choice = self.choices[indexPath.row]
             cell.textLabel?.text = choice.title
             cell.accessoryType = self.state.presetId == choice.id ? .checkmark : .none
+            if self.state.presetId == choice.id { cell.accessibilityTraits.insert(.selected) }
             cell.tintColor = self.palette.accent
             let rgb = choice.rgb
             let color = rgb.map { UIColor(red: CGFloat(($0 >> 16) & 255) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1) } ?? self.palette.accent
@@ -179,14 +165,15 @@ public final class LocalClientCosmeticsController: ViewController, UITableViewDa
             control.onTintColor = self.palette.accent
             control.tag = indexPath.row
             control.accessibilityIdentifier = motion ? "ayugram.cosmetics.reduce-motion" : "ayugram.cosmetics.bundled-icons"
-            control.accessibilityLabel = motion ? "Reduce dashboard motion" : "Allow bundled Premium icons locally"
+            control.accessibilityLabel = motion ? "Reduce motion" : "Bundled app icons"
             control.addTarget(self, action: #selector(self.switchChanged(_:)), for: .valueChanged)
             cell.textLabel?.text = control.accessibilityLabel
-            cell.detailTextLabel?.text = nil
+            cell.detailTextLabel?.text = motion ? "Reduce animations when opening feature settings." : "Include the icons bundled with this app in the icon picker."
+            control.accessibilityHint = cell.detailTextLabel?.text
             cell.accessoryView = control
             cell.selectionStyle = .none
         case 2:
-            cell.textLabel?.text = indexPath.row == 0 ? "Theme & app icon picker" : "Telegram animations & power saving"
+            cell.textLabel?.text = indexPath.row == 0 ? "Themes & app icons" : "Animations & power saving"
             cell.accessoryType = .disclosureIndicator
             cell.accessibilityIdentifier = "ayugram.cosmetics.native." + String(indexPath.row)
         default:

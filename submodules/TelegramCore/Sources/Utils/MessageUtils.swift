@@ -10,19 +10,19 @@ public extension MessageFlags {
 }
 
 /// Returns an original image attachment that this ordinary cloud message can export.
-public func messagePhotoForSaving(_ message: Message) -> AnyMediaReference? {
+public func messagePhotoForSaving(_ message: Message) -> MediaResourceReference? {
     guard message.id.namespace == Namespaces.Message.Cloud, message.id.peerId.namespace != Namespaces.Peer.SecretChat,
           !message.isCopyProtected(), !message.isSelfExpiring, message.restrictedContentAttribute == nil,
           message.media.count == 1, let media = message.media.first else { return nil }
 
     let source = MessageReference(message)
-    if let image = media as? TelegramMediaImage, largestImageRepresentation(image.representations) != nil {
-        return .message(message: source, media: image)
+    if let image = media as? TelegramMediaImage, let largest = largestImageRepresentation(image.representations) {
+        return .media(media: .message(message: source, media: image), resource: largest.resource)
     }
     guard let file = media as? TelegramMediaFile, !file.isSticker, !file.isCustomEmoji, !file.isVideo else { return nil }
     switch file.mimeType.lowercased() {
     case "image/jpeg", "image/png", "image/heic", "image/heif", "image/gif", "image/tiff", "image/webp", "image/avif":
-        return .message(message: source, media: file)
+        return .media(media: .message(message: source, media: file), resource: file.resource)
     default:
         return nil
     }
