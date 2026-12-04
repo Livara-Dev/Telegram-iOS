@@ -18,7 +18,7 @@ jobs:
     if: >-
       github.repository == 'Livara-Dev/Telegram-iOS' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.id == 47366813037 &&
+       (github.event.workflow_run.id == 47385741056 &&
         github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -27,9 +27,9 @@ jobs:
       contents: write
     env:
       GH_REPO: Livara-Dev/Telegram-iOS
-      BUILD_RUN: "47366813037"
+      BUILD_RUN: "47385741056"
       BUILD_WORKFLOW: "409622823"
-      SOURCE_SHA: b4cc3ca19fc257af8f70998b3d623d737b7c5db3
+      SOURCE_SHA: be486551bf1c859ff4906f19a2b0e2a4354faa0f
       RELEASE_TAG: v13.1.2-105
       GH_PROMPT_DISABLED: "1"
     steps:
@@ -144,7 +144,7 @@ jobs:
 
           This is an **unsigned iPhone IPA**. Sign it before installation. Physical-device installation has not been verified.
 
-          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/b4cc3ca19fc257af8f70998b3d623d737b7c5db3) · [Build and test results](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47366813037)
+          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Build and test results](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056)
           NOTES
 
           gh release create "$RELEASE_TAG" \
