@@ -132,8 +132,9 @@ def run(env):
                     # This is exclusively our fresh synthetic device. Remove the
                     # injected unit-test app before the UI runner installs it.
                     command(['xcrun', 'simctl', 'uninstall', simulator.identifier, BUNDLE], phase='installApplication')
-                    report['phase'] = 'nativeInteractionTests'
+                    report['phase'] = 'startScreenRecording'
                     simulator.start_recording()
+                    report['phase'] = 'nativeInteractionTests'
                     try:
                         baseline.run_redacted(common + ['test'] + base + ['--target=' + UI_TARGET], child, secrets)
                     finally:
@@ -156,6 +157,10 @@ def run(env):
         raise
     except baseline.InvalidSetup:
         report['failure_kind'] = 'nativeBuildOrTestFailed'
+        raise
+    except InvalidVisualEvidence as error:
+        report['failure_kind'] = 'visualOrNativeEvidenceUnavailable'
+        report['evidence_error'] = str(error)
         raise
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, zipfile.BadZipFile):
         report['failure_kind'] = 'visualOrNativeEvidenceUnavailable'
