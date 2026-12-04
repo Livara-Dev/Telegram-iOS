@@ -18,8 +18,7 @@ jobs:
     if: >-
       github.repository == 'Livara-Dev/Telegram-iOS' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.id == 47385741056 &&
-        github.event.workflow_run.conclusion == 'success'))
+       github.event.workflow_run.id == 47385741056)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -42,17 +41,38 @@ jobs:
           base="repos/$GH_REPO/actions/runs/$BUILD_RUN"
           gh api "$base" | jq -e \
             --arg repo "$GH_REPO" --arg sha "$SOURCE_SHA" --arg workflow "$BUILD_WORKFLOW" \
-            '.conclusion == "success" and .event == "push" and
+            '.status == "completed" and .event == "push" and
              (.workflow_id | tostring) == $workflow and .repository.full_name == $repo and
              .head_repository.full_name == $repo and .head_branch == "integration/ayu-current" and
              .head_sha == $sha' >/dev/null
 
-          gh api "$base/jobs?per_page=100" | jq -e '
+          gh api "$base/jobs?per_page=100" > jobs.json
+          jq -e '
             [.jobs[] | select(.conclusion == "success") | .name] as $passed |
             (["publish-reviewed-source", "portable-tests",
               "native-build-and-tests (unsigned-device)",
-              "native-build-and-tests (native-tests)",
-              "native-build-and-tests (settings-ui)"] - $passed) | length == 0' >/dev/null
+              "native-build-and-tests (native-tests)"] - $passed) | length == 0' jobs.json >/dev/null
+
+          if ! jq -e 'any(.jobs[]; .name == "native-build-and-tests (settings-ui)" and
+                                  .conclusion == "success")' jobs.json >/dev/null; then
+            # This matrix job was cancelled before it acquired an Apple runner.
+            # The focused job runs the same custom_options_ui.py on the same source.
+            jq -e 'any(.jobs[]; .id == 145225534215 and
+              .name == "native-build-and-tests (settings-ui)" and .conclusion == "cancelled" and
+              (.runner_name // "") == "" and ((.steps // []) | length) == 0)' jobs.json >/dev/null
+            focused="repos/$GH_REPO/actions/runs/47373743507"
+            gh api "$focused" | jq -e --arg sha "$SOURCE_SHA" --arg repo "$GH_REPO" '
+              .status == "completed" and .conclusion == "success" and .run_attempt == 3 and
+              .event == "workflow_dispatch" and .workflow_id == 406742552 and
+              .path == ".github/workflows/archive-integration.yml" and
+              .head_branch == "fix/ayu105-release-verification" and .head_sha == $sha and
+              .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null
+            gh api "$focused/attempts/3/jobs?per_page=100" | jq -e --arg sha "$SOURCE_SHA" '
+              any(.jobs[]; .id == 145212674522 and .name == "custom-options-ui" and
+                .head_sha == $sha and .status == "completed" and .conclusion == "success" and
+                any(.steps[]; .name == "Build exact renderer host, run native controls and record real navigation"
+                              and .conclusion == "success"))' >/dev/null
+          fi
 
           gh api "$base/artifacts?per_page=100" | jq -e \
             --arg name "extended-unsigned-device-$SOURCE_SHA" \
@@ -144,7 +164,7 @@ jobs:
 
           This is an **unsigned iPhone IPA**. Sign it before installation. Physical-device installation has not been verified.
 
-          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Build and test results](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056)
+          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Device build and native tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056) · [Settings UI tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47373743507/job/145212674522)
           NOTES
 
           gh release create "$RELEASE_TAG" \
