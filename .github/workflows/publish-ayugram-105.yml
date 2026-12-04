@@ -1,10 +1,9 @@
 name: Publish AyuGram 13.1.2 build 105
 
 on:
-  workflow_run:
-    workflows: ["Archive application integration (hosted macOS)"]
-    branches: [fix/ayu105-release-verification]
-    types: [completed]
+  push:
+    branches: [master]
+    paths: [.github/workflows/publish-ayugram-105.yml]
   workflow_dispatch:
 
 permissions: {}
@@ -14,11 +13,83 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  projection:
+    if: github.repository == 'Livara-Dev/Telegram-iOS' && github.ref == 'refs/heads/master'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the exact test sources and existing result parser
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: be486551bf1c859ff4906f19a2b0e2a4354faa0f
+          persist-credentials: false
+          sparse-checkout: |
+            tools/fork_baseline
+            submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Tests
+      - name: Retrieve immutable simulator test products
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api repos/Livara-Dev/Telegram-iOS/actions/artifacts/15886362019/zip > full-native.zip
+          echo 'd3a1e3e7e48bc2e6c2a1034c019ec4c1008a660dfd44567f9f1f5788151f3773  full-native.zip' | shasum -a 256 --check
+          unzip -q full-native.zip 'fork-evidence/projection-test-products/*'
+          cd fork-evidence/projection-test-products
+          jq -e '.source_commit=="be486551bf1c859ff4906f19a2b0e2a4354faa0f" and
+            .test_target=="//submodules/TelegramUI/Components/Chat/ChatHistoryEntry:ChatLocalTextFilterProjectionTests"' manifest.json
+          shasum -a 256 --check SHA256SUMS
+      - name: Repair the simulator host signature and run the original XCTest bundle
+        shell: bash
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          cd "$RUNNER_TEMP/fork-evidence/projection-test-products/TEST_ROOT"
+          app="$PWD/ProjectionTestHost.app"
+          bundle="$app/PlugIns/ChatLocalTextFilterProjectionTests.xctest"
+          chmod +x "$app/ProjectionTestHost" "$bundle/ChatLocalTextFilterProjectionTests"
+          test_hash=$(shasum -a 256 "$bundle/ChatLocalTextFilterProjectionTests")
+          codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags,requirements "$app"
+          codesign --verify --deep --strict "$app"
+          test "$test_hash" = "$(shasum -a 256 "$bundle/ChatLocalTextFilterProjectionTests")"
+          device=$(xcrun simctl create "Ayu-release-$GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" || true' EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          NSUnbufferedIO=YES xcodebuild test-without-building -xctestrun "$PWD/test.xctestrun" \
+            -destination "id=$device" -destination-timeout 180 -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/projection.xcresult" 2>&1 | tee "$RUNNER_TEMP/projection.log"
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/projection.xcresult" --format json > "$RUNNER_TEMP/summary.json"
+          PYTHONPATH="$GITHUB_WORKSPACE/tools/fork_baseline" python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          import projection_replay
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          directory = root / "submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Tests"
+          expected = set()
+          for source in ("ChatLocalTextFilterProjectionTests", "ChatLocalArchiveProjectionTests", "ChatLocalArchiveRowRendererTests"):
+              data = (directory / (source + ".swift")).read_text()
+              classes = re.findall(r"^final class (\w+): XCTestCase", data, re.M)
+              if len(classes) != 1:
+                  raise SystemExit("Unexpected XCTest source")
+              expected.update(classes[0] + "." + name for name in re.findall(r"^\s+func (test\w+)\(", data, re.M))
+          temp = Path(os.environ["RUNNER_TEMP"])
+          results = projection_replay.cases((temp / "projection.log").read_bytes())
+          summary = json.loads((temp / "summary.json").read_text())
+          if (expected != projection_replay.EXPECTED or not results["all_expected_passed"]
+                  or summary.get("result") != "Passed" or summary.get("passedTests") != len(expected)
+                  or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
+              raise SystemExit(f"XCTest coverage mismatch: {results['passed']} of {len(expected)} confirmed; {summary}")
+          print(f"Confirmed {len(expected)} passing XCTest methods for the release source")
+          PY
+
   publish:
-    if: >-
-      github.repository == 'Livara-Dev/Telegram-iOS' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.id == 47420050260 && github.event.workflow_run.conclusion == 'success'))
+    needs: projection
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -74,25 +145,6 @@ jobs:
               "//submodules/SettingsUI:SettingsUITests": "passed",
               "//submodules/TelegramUI/Components/Chat/ChatHistoryEntry:ChatLocalTextFilterProjectionTests": "failed"
             }' native.json >/dev/null
-          projection="repos/$GH_REPO/actions/runs/47420050260"
-          gh api "$projection" | jq -e --arg sha "$SOURCE_SHA" --arg repo "$GH_REPO" '
-            .status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and
-            .workflow_id == 406742552 and .path == ".github/workflows/archive-integration.yml" and
-            .head_branch == "fix/ayu105-release-verification" and .head_sha == $sha and
-            .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null
-          gh api "$projection/jobs?per_page=100" | jq -e --arg sha "$SOURCE_SHA" '
-            any(.jobs[]; .name == "integration-tests" and .head_sha == $sha and .conclusion == "success" and
-              any(.steps[]; .name == "Run real iOS integration suites" and .conclusion == "success"))' >/dev/null
-
-          projection_artifact=$(gh api "$projection/artifacts?per_page=100" | jq -er --arg sha "$SOURCE_SHA" '
-            [.artifacts[] | select(.name == ("archive-integration-tests-" + $sha) and
-              .expired == false and .workflow_run.head_sha == $sha)] |
-            if length == 1 then .[0].id else error("Missing projection evidence") end')
-          gh api "repos/$GH_REPO/actions/artifacts/$projection_artifact/zip" > projection.zip
-          unzip -p projection.zip integration-tests.json | jq -e --arg sha "$SOURCE_SHA" '
-            .source_commit == $sha and .tests_only and .validation_scope == "projection-only" and
-            .tests == {"//submodules/TelegramUI/Components/Chat/ChatHistoryEntry:ChatLocalTextFilterProjectionTests": "passed"}' >/dev/null
-
           if ! jq -e 'any(.jobs[]; .name == "native-build-and-tests (settings-ui)" and
                                   .conclusion == "success")' jobs.json >/dev/null; then
             # This matrix job was cancelled before it acquired an Apple runner.
@@ -204,7 +256,7 @@ jobs:
 
           This is an **unsigned iPhone IPA**. Sign it before installation. Physical-device installation has not been verified.
 
-          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Device build and native tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056) · [Settings UI tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47373743507/job/145212674522) · [Isolated chat projection suite](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47420050260)
+          [Source](https://github.com/Livara-Dev/Telegram-iOS/tree/be486551bf1c859ff4906f19a2b0e2a4354faa0f) · [Device build and native tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47385741056) · [Settings UI tests](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/47373743507/job/145212674522) · [Verified projection XCTest results](https://github.com/Livara-Dev/Telegram-iOS/actions/runs/${{ github.run_id }})
           NOTES
 
           gh release create "$RELEASE_TAG" \
